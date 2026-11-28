@@ -1,18 +1,72 @@
-name: Build lookat.hmod
+name: Build serverip.hmod
+
+# Cara pakai (bisa dari HP, lewat browser):
+# 1. Taruh file ini di repo GitHub kamu di path: .github/workflows/build-hmod.yml
+# 2. Buka tab Actions -> "Build serverip.hmod" -> Run workflow
+# 3. Setelah hijau, buka run-nya dan unduh artifact "serverip-hmod"
+
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # Build Horizon yang dipakai template resmi (Nightly 2026-11-22)
+      HORIZON_REV: f1bb66f353cf67f2aa4665293fc75c8d91186fc7
     steps:
-      - uses: actions/checkout@v4
-      - name: Add wasm target
-        run: rustup update stable && rustup target add wasm32-unknown-unknown
-      - name: Install cargo-horizon-mod (versi lama yang masih mendukung WASM)
-        run: cargo install --git https://github.com/horizon-rust/horizon --rev 56f968e11c7627536cb6a83420caddce7e3acb8f cargo-horizon-mod
-      - name: Build
-        run: cargo horizon-mod build
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-horizon-mod
+        run: >
+          cargo install --locked
+          --git https://github.com/horizon-rust/horizon
+          --rev "$HORIZON_REV" cargo-horizon-mod
+
+      - name: Create native mod project
+        run: cargo horizon-mod new serverip --template native --horizon "$HORIZON_REV"
+
+      - name: Write overlay code
+        working-directory: serverip
+        run: |
+          cat > src/lib.rs <<'EOF'
+          use mod_api::{self, ClientHost, Hooks, RenderGuiPostEvent};
+
+          #[derive(Default)]
+          struct Mod;
+
+          const IP_LINE: &str = "IP: raventhsmp.my.id";
+          const PORT_LINE: &str = "Port: 19394";
+
+          #[mod_api::horizon_mod]
+          impl Hooks for Mod {
+              fn render_gui_post(&self, _host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
+                  let screen_w = event.draw.size()[0] as i32;
+                  let box_w = (IP_LINE.len().max(PORT_LINE.len()) as i32) * 6 + 8;
+                  let x = screen_w - box_w - 4;
+
+                  event.draw.fill([x, 4, box_w, 24], 0x90000000);
+                  event.draw.text(IP_LINE, [x + 4, 8], 0xFFFFFFFF, true);
+                  event.draw.text(PORT_LINE, [x + 4, 18], 0xFFFFFF55, true);
+              }
+          }
+          EOF
+
+      - name: Make the mod client-side only
+        working-directory: serverip
+        run: |
+          sed -i 's/^side *=.*/side = "client"/' horizon-mod.toml
+          cat horizon-mod.toml
+
+      - name: Build and check .hmod
+        working-directory: serverip
+        run: |
+          cargo horizon-mod build
+          cargo horizon-mod check target/horizon-mod/serverip.hmod
+
       - uses: actions/upload-artifact@v4
         with:
-          name: lookat-hmod
-          path: target/horizon-mod/lookat.hmod
+          name: serverip-hmod
+          path: serverip/target/horizon-mod/serverip.hmod
